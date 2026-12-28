@@ -11,7 +11,8 @@ start downloads everything else (Qt and FFmpeg) into this folder.
 
 - **Windows:** double-click `MoviMax.cmd`. You can also drop videos onto it.
 - **Linux:** run `./movimax.sh`. To put it in your application menu, run
-  `./movimax.sh --add-to-menu`.
+  `./movimax.sh --add-to-menu`. On Kubuntu, Ubuntu or Debian, first run
+  `sudo apt install python3-venv libva2 libva-drm2 libxcb-cursor0`.
 
 ## How to
 

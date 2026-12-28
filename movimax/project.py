@@ -254,11 +254,12 @@ class ProjectError(Exception):
 
 
 def save_project(state, path):
-    base = Path(path).resolve().parent
+    # Real paths on both sides, so links and short names can't lead astray
+    base = os.path.realpath(os.path.dirname(os.path.abspath(path)))
 
     def ref(p):
         try:
-            rel = os.path.relpath(p, base)
+            rel = os.path.relpath(os.path.realpath(p), base)
         except ValueError:      # another Windows drive
             rel = ""
         return {"path": p, "relative": rel.replace("\\", "/")}
@@ -286,7 +287,7 @@ def load_project(path, probe, find=lambda missing: None):
         if data["movimax"] != 1:
             raise ProjectError("This project was made by a newer version of MoviMax.")
         entries = [*data["clips"], *data["songs"]]
-        base = Path(path).resolve().parent
+        base = Path(os.path.abspath(path)).parent
         found = {}
         for e in entries:
             if e["path"] in found:

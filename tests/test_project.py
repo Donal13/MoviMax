@@ -111,7 +111,7 @@ class Files(unittest.TestCase):
         for f in (self.video, self.project):
             os.rename(f, os.path.join(moved, os.path.basename(f)))
         s = load_project(os.path.join(moved, "p.movimax"), self.probe)
-        self.assertEqual(os.path.dirname(s.clips[0].source.path), os.path.realpath(moved))
+        self.assertEqual(os.path.dirname(s.clips[0].source.path), moved)
 
     def test_missing_file_is_asked_for_once(self):
         gone = Source(os.path.join(self.folder, "gone.mp4"), 60, 640, 480)
