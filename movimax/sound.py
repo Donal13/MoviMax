@@ -78,10 +78,12 @@ class _Task(QRunnable):
                     waiting, sent = b"", time.monotonic()
         except ffmpeg.MediaError:
             pass            # no waveform then
+        except RuntimeError:
+            return          # the app closed meanwhile
         try:
             self.owner.read.emit(key, waiting, True)
         except RuntimeError:
-            pass            # the app closed meanwhile
+            pass
 
 
 class Sounds(QObject):

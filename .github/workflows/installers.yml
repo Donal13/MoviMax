@@ -32,21 +32,26 @@ jobs:
       - name: Install the desktop's libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb desktop-file-utils shared-mime-info xdg-utils \
+          sudo apt-get install -y xvfb desktop-file-utils shared-mime-info libglib2.0-bin \
             libegl1 libgl1 libpulse0 libva2 libva-drm2 libwayland-cursor0 libwayland-egl1 \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0 libxrandr2
-      - name: Install MoviMax (twice - the second run is an update)
+      - name: Install MoviMax
         run: |
           mkdir unpacked
           tar xzf installers/MoviMax-*-linux-x64.tar.gz -C unpacked --strip-components=1
           unpacked/install.sh
+      - name: Install it again, as an update
+        run: |
           unpacked/install.sh
           rm -r unpacked
           ~/.local/bin/movimax --version
-          desktop-file-validate ~/.local/share/applications/MoviMax.desktop
+      - name: Check the menu entry
+        run: desktop-file-validate ~/.local/share/applications/MoviMax.desktop
+      - name: Check that projects are known as such
+        run: |
           echo '{}' > /tmp/a.movimax
-          [ "$(xdg-mime query filetype /tmp/a.movimax)" = application/x-movimax ]
+          gio info -a standard::content-type /tmp/a.movimax | grep application/x-movimax
       - name: Run the tests with the installed program
         run: |
           for module in project ffmpeg sound export app; do

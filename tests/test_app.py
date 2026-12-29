@@ -9,6 +9,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPointF, QSettings, Qt
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtWidgets import QApplication
@@ -58,6 +59,8 @@ class App(unittest.TestCase):
     def _close(self):
         self.w.saved_state = self.w.state
         self.w.close()
+        # Now, or Python does it at some odd moment, perhaps on another thread
+        sip.delete(self.w)
         QSettings().clear()
 
     def load(self, *spans, songs=()):
