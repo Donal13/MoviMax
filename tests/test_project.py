@@ -43,6 +43,31 @@ class Edits(unittest.TestCase):
         self.assertEqual(spans(self.s.keep_range(20, 30)), [("a", 20, 30)])
         self.assertEqual(spans(self.s.keep_range(95, 105)), [("a", 95, 100), ("b", 10, 15)])
 
+    def test_remove_several_ranges(self):
+        s = self.s.remove_ranges([(0, 5), (20, 30), (95, 105), (119, 120)])
+        self.assertEqual(spans(s), [("a", 5, 20), ("a", 30, 95), ("b", 15, 29)])
+        self.assertEqual(self.s.remove_ranges([]), self.s)
+
+    def test_insert(self):
+        new = Clip(B, 0, 5)
+        self.assertEqual(spans(self.s.insert([new], 40)),
+                         [("a", 0, 40), ("b", 0, 5), ("a", 40, 100), ("b", 10, 30)])
+        self.assertEqual(spans(self.s.insert([new], 100)),
+                         [("a", 0, 100), ("b", 0, 5), ("b", 10, 30)])
+        for t, index in ((0, 0), (0.01, 0), (99.99, 1), (120, 2), (999, 2)):
+            self.assertIs(self.s.insert([new], t).clips[index], new)
+        self.assertEqual(State().insert([new], 3).clips, (new,))
+
+    def test_volume(self):
+        s = self.s.split(40).set_sound(0, 0.5, False)
+        self.assertEqual([c.gain for c in s.clips], [0.5, 1, 1])
+        self.assertEqual(len(s.merged()), 3)            # the same film, but not as loud
+        self.assertEqual([c.gain for c in s.split(20).clips], [0.5, 0.5, 1, 1])
+        s = s.set_sound(0, 0.5, True, whole_file=True)
+        self.assertEqual([c.gain for c in s.clips], [0, 0, 1])
+        self.assertEqual(s.clips[0].volume, 0.5)        # remembered while muted
+        self.assertEqual(len(s.merged()), 2)
+
     def test_move(self):
         s = self.s.split(40)
         self.assertEqual(spans(s.move_clip(0, 3)), [("a", 40, 100), ("b", 10, 30), ("a", 0, 40)])
@@ -97,10 +122,24 @@ class Files(unittest.TestCase):
         return Source(path, 60, 640, 480, audio=(AudioTrack(), AudioTrack()))
 
     def test_round_trip(self):
-        s = State((Clip(self.probe(self.video), 1.5, 9, 1),), (Song(self.video, 60),), 0.5, 0.25,
-                  False, False)
+        source = self.probe(self.video)
+        s = State((Clip(source, 1.5, 9, 1, 0.3, True), Clip(source, 20, 30)),
+                  (Song(self.video, 60),), 0.5, 0.25, False, False)
         save_project(s, self.project)
         self.assertEqual(load_project(self.project, self.probe), s)
+
+    def test_projects_without_clip_volumes(self):
+        """As version 0.1 made them."""
+        s = State((Clip(self.probe(self.video), 1.5, 9),))
+        save_project(s, self.project)
+        with open(self.project, encoding="utf-8") as f:
+            data = json.load(f)
+        for clip in data["clips"]:
+            del clip["volume"], clip["muted"]
+        with open(self.project, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.assertEqual(load_project(self.project, self.probe), s)
+
 
     def test_project_folder_can_move(self):
         save_project(State((Clip(self.probe(self.video), 1, 9),)), self.project)

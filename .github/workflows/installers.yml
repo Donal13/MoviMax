@@ -1,0 +1,103 @@
+name: Installers
+
+# Makes both installers, installs them, and runs the tests with what they installed.
+on:
+  workflow_dispatch:
+  push:
+    paths: ["packaging/**", "movimax/**", "tests/**", ".github/workflows/installers.yml"]
+  pull_request:
+    paths: ["packaging/**", "movimax/**", "tests/**", ".github/workflows/installers.yml"]
+
+permissions:
+  contents: read
+
+env:
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: build/cache
+          key: linux-${{ hashFiles('packaging/build.py') }}
+      - run: python3 packaging/build.py linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: installers/*.tar.gz
+          compression-level: 0
+      - name: Install the desktop's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb desktop-file-utils shared-mime-info xdg-utils \
+            libegl1 libgl1 libpulse0 libva2 libva-drm2 libwayland-cursor0 libwayland-egl1 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0 libxrandr2
+      - name: Install MoviMax (twice - the second run is an update)
+        run: |
+          mkdir unpacked
+          tar xzf installers/MoviMax-*-linux-x64.tar.gz -C unpacked --strip-components=1
+          unpacked/install.sh
+          unpacked/install.sh
+          rm -r unpacked
+          ~/.local/bin/movimax --version
+          desktop-file-validate ~/.local/share/applications/MoviMax.desktop
+          echo '{}' > /tmp/a.movimax
+          [ "$(xdg-mime query filetype /tmp/a.movimax)" = application/x-movimax ]
+      - name: Run the tests with the installed program
+        run: |
+          for module in project ffmpeg sound export app; do
+            ~/.local/lib/movimax/runtime/bin/movimax -m unittest -v tests.test_$module
+          done
+      - name: Start it on a real X display
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          status=0
+          timeout 10 xvfb-run -a ~/.local/bin/movimax || status=$?
+          [ "$status" -eq 124 ]  # still running when the timeout ended it
+      - name: Uninstall
+        run: |
+          ~/.local/lib/movimax/install.sh --uninstall
+          [ ! -e ~/.local/lib/movimax ] && [ ! -e ~/.local/bin/movimax ]
+          [ ! -e ~/.local/share/applications/MoviMax.desktop ]
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: build/cache
+          key: windows-${{ hashFiles('packaging/build.py') }}
+      - run: python packaging/build.py windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: installers/*.msi
+          compression-level: 0
+      - name: Install MoviMax and start it
+        run: |
+          $msi = (Get-Item installers\MoviMax-*.msi).FullName
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn" -Wait -PassThru
+          if ($p.ExitCode) { throw "installing failed: $($p.ExitCode)" }
+          $app = Start-Process "$env:LOCALAPPDATA\Programs\MoviMax\MoviMax.exe" -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "it stopped with $($app.ExitCode)" }
+          Stop-Process $app
+      - name: Run the tests with the installed packages
+        run: |
+          $code = 'import os, sys, unittest; sys.path[:0] = [os.getcwd(), sys.argv.pop(1)]; unittest.main(module=None)'
+          foreach ($module in 'project', 'ffmpeg', 'sound', 'export', 'app') {
+            build\windows\python\python.exe -B -c $code "$env:LOCALAPPDATA\Programs\MoviMax\packages" -v "tests.test_$module"
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - name: Uninstall
+        run: |
+          $msi = (Get-Item installers\MoviMax-*.msi).FullName
+          $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
+          if ($p.ExitCode) { throw "uninstalling failed: $($p.ExitCode)" }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\MoviMax") { throw "files were left behind" }

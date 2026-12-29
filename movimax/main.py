@@ -94,6 +94,8 @@ def main():
              for p in _parse_args(app.arguments()[1:]).paths]  # Qt has removed its own options
     window = Window()
     window.show()
+    window.offer_recovery()
     if paths:
+
         window.open_paths([os.path.abspath(p) for p in paths])
     sys.exit(app.exec())

@@ -138,8 +138,10 @@ class Player(QObject):
 
     def set_state(self, state, position=None):
         """Use an edited timeline, staying at (or going to) a position."""
-        same_clips = state.clips == self.state.clips
+        same_clips = [c.cut for c in state.clips] == [c.cut for c in self.state.clips]
         self.state = state
+        if same_clips and state.clips and self.deck.clip:     # at most the volumes changed
+            self.deck.clip = state.clips[min(self.index, len(state.clips) - 1)]
         self._apply_volume()
         if self._song and self._song not in (s.path for s in state.songs):
             self._close_song()
@@ -162,6 +164,7 @@ class Player(QObject):
             if t >= self.state.duration:        # rest on the last frame
                 src = clip.end - 1 / float(clip.source.fps)
             self.deck.cue(clip, max(clip.start, src))
+            self._apply_volume()
             if self.playing:
                 self._sync_music()
         self.moved.emit(t)
@@ -207,7 +210,8 @@ class Player(QObject):
 
     def _apply_volume(self):
         for deck in self.decks:
-            deck.audio.setVolume(self.volume * self.state.clip_volume)
+            gain = deck.clip.gain if deck.clip else 1.0
+            deck.audio.setVolume(self.volume * self.state.clip_volume * gain)
         self.music_out.setVolume(self.volume * self.state.music_gain(self.position))
 
     # --- while playing ---
@@ -237,6 +241,7 @@ class Player(QObject):
         if clip and clip != waiting.clip and not self.deck.clip.continues_into(clip):
             waiting.pause()
             waiting.cue(clip, clip.start)
+            self._apply_volume()
 
     def _next_clip(self):
         clip = self._upcoming()
@@ -256,7 +261,9 @@ class Player(QObject):
             self.deck.play()
             self.decks[1].pause()
             self.decks[1].clip = None   # it has moved on from where it was cued
+        self._apply_volume()
         self.moved.emit(self.position)
+
 
     def _prepare_next_as(self, clip):
         if self.decks[1].clip != clip:

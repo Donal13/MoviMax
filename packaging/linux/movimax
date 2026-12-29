@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts MoviMax with the Python that comes with it, whatever else is installed.
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/runtime/bin/movimax" -I "$HERE/app/video_editor.py" "$@"

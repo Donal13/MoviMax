@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MoviMax
+GenericName=Video Editor
+Comment=Cut, join and add music to videos
+Exec=movimax %F
+Icon=movimax
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=video;movie;cut;trim;join;clip;
+StartupWMClass=MoviMax
+MimeType=application/x-movimax;video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;

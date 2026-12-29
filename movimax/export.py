@@ -199,7 +199,10 @@ class Exporter:
         else:
             extra = ["-f", "lavfi", "-i", f"anullsrc=r={RATE}:cl=stereo"]
             chain = "[1:a]"
+        if clip.gain != 1:
+            chain += f"volume={clip.gain:.3f},"
         chain += (f"aformat=sample_fmts=s16:channel_layouts={self.layout},apad,"
+
                   f"atrim=end_sample={round(length * RATE)}[a]")
         return [*extra, "-filter_complex", f"{graph};{chain}" if graph else chain]
 

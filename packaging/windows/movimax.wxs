@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Installs for the current user only, so it needs no administrator. build.py fills in the files. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- The upgrade code tells an update from another program. Never change it. -->
+  <Product Id="*" Name="MoviMax" Language="1033" Version="$(var.Version)" Manufacturer="MoviMax"
+           UpgradeCode="6B0B2A0E-5C0E-4B7B-9F0C-3D1E6B8A47F2">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             Description="MoviMax video editor"/>
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of MoviMax is already installed."/>
+    <!-- In several pieces, so that they can be compressed at the same time -->
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" MaximumUncompressedMediaSize="25"/>
+    <Icon Id="movimax.ico" SourceFile="$(var.Icon)"/>
+    <Property Id="ARPPRODUCTICON" Value="movimax.ico"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="ARPNOREPAIR" Value="1"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder"/>
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="Programs" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="MoviMax">
+            <!-- FOLDERS -->
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="MoviMax">
+      <Component Id="Program" Directory="INSTALLDIR" Guid="*">
+        <File Id="MoviMax.exe" Source="$(var.Program)\MoviMax.exe" KeyPath="yes"/>
+      </Component>
+      <Component Id="Desktop" Directory="INSTALLDIR" Guid="A5D0A3C4-3F0B-4B57-8E0E-6F1C2B9D7E14">
+        <RegistryValue Root="HKCU" Key="Software\MoviMax\Installer" Name="Desktop" Type="integer"
+                       Value="1" KeyPath="yes"/>
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="MoviMax" Target="[#MoviMax.exe]"
+                  Description="Cut, join and add music to videos" Icon="movimax.ico"/>
+        <ProgId Id="MoviMax.Project" Description="MoviMax project" Icon="MoviMax.exe">
+          <Extension Id="movimax">
+            <Verb Id="open" Command="Open" TargetFile="MoviMax.exe" Argument="&quot;%1&quot;"/>
+          </Extension>
+        </ProgId>
+      </Component>
+      <!-- FILES -->
+    </Feature>
+  </Product>
+</Wix>

@@ -1,16 +1,20 @@
-"""The timeline: a ruler, the clips with thumbnails, and the soundtrack."""
+"""The timeline: a ruler, the clips with thumbnails and sound, and the soundtrack."""
 
 import math
 
-from PyQt6.QtCore import QObject, QPointF, QRect, QRectF, QRunnable, Qt, QThreadPool, pyqtSignal
+from PyQt6.QtCore import (QLineF, QObject, QPointF, QRect, QRectF, QRunnable, Qt, QThreadPool,
+                          pyqtSignal)
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import QAbstractScrollArea, QFrame
 
 from . import ffmpeg
+from .ffmpeg import LEVELS_PER_SECOND
 from .project import State
+from .sound import Sounds
 
-RULER, CLIP, MUSIC, GAP = 26, 84, 26, 6
-THUMB = CLIP - 20       # thumbnail height; the clip's name goes above
+RULER, CLIP, MUSIC, GAP = 26, 112, 26, 6
+WAVE = 28               # height of the waveform, at the bottom of a clip
+THUMB = CLIP - WAVE - 20    # thumbnail height; the clip's name goes above
 EDGE = 6                # how near to a clip's edge counts as grabbing it
 STEPS = (0.04, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
 
@@ -23,6 +27,10 @@ SELECTED = QColor(255, 200, 80)
 MARK = QColor(90, 170, 255)
 PLAYHEAD = QColor(255, 85, 85)
 MUSIC_COLOUR = QColor(110, 78, 130)
+WAVE_BACK = QColor(24, 30, 38)
+WAVE_COLOUR = QColor(140, 190, 235)
+MUTED_COLOUR = QColor(85, 90, 98)
+QUIET = QColor(255, 140, 60)
 
 
 def timecode(t, decimals=2):
@@ -124,8 +132,12 @@ class Timeline(QAbstractScrollArea):
         self._press_x = 0
         self._ghost = None          # clip being trimmed, as it would become
         self._drop_gap = None
+        self.quiet = []             # (QuietPart, whether it is to be removed)
+        self.quiet_limit = None     # the level drawn as a line while looking for them
         self.thumbs = Thumbnails(self)
         self.thumbs.changed.connect(self.viewport().update)
+        self.sounds = Sounds(self)
+        self.sounds.changed.connect(self.viewport().update)
         self.horizontalScrollBar().valueChanged.connect(self._scrolled)
 
     # --- what it shows ---
@@ -163,6 +175,10 @@ class Timeline(QAbstractScrollArea):
         self.mark_in, self.mark_out = start, end
         self.viewport().update()
         self.marks_changed.emit()
+
+    def set_quiet(self, parts, limit):
+        self.quiet, self.quiet_limit = parts, limit
+        self.viewport().update()
 
     def select(self, i):
         if i != self.selected:
@@ -248,10 +264,11 @@ class Timeline(QAbstractScrollArea):
         for i, (clip, start) in enumerate(zip(self.state.clips, self.state.starts())):
             if self._ghost and self._drag and self._drag[1] == i:
                 left = start if self._drag[0] == "trim_end" else start + clip.duration - self._ghost.duration
-                self._paint_clip(p, i, self._ghost, left)
+                self._paint_clip(p, i, self._ghost, left, event.rect())
             else:
-                self._paint_clip(p, i, clip, start)
+                self._paint_clip(p, i, clip, start, event.rect())
         self._paint_music(p)
+        self._paint_quiet(p)
         self._paint_marks(p)
         if self._drop_gap is not None:
             starts = [*self.state.starts(), self.state.duration]
@@ -281,7 +298,7 @@ class Timeline(QAbstractScrollArea):
             p.drawText(QPointF(x + 4, RULER - 9), timecode(n * step, decimals))
             n += 1
 
-    def _paint_clip(self, p, i, clip, start):
+    def _paint_clip(self, p, i, clip, start, area):
         x0, x1 = self._x(start), self._x(start + clip.duration)
         width = self.viewport().width()
         if x1 < 0 or x0 > width:
@@ -305,18 +322,59 @@ class Timeline(QAbstractScrollArea):
                     p.drawPixmap(QRectF(left, box.top() + 18, tile, THUMB), pixmap,
                                  QRectF(pixmap.rect()))
                 k += 1
+        self._paint_wave(p, clip, x0, box, area)
         if box.width() > 40:
             p.setPen(TEXT)
-            label = f"{source.name}  ·  {timecode(clip.duration, 1)}"
-            area = QRectF(max(x0, 0) + 6, box.top(), min(x1, width) - max(x0, 0) - 10, 18)
-            p.drawText(area, Qt.AlignmentFlag.AlignVCenter,
+            sound = "muted" if clip.muted else f"volume {clip.volume:.0%}" if clip.volume < 1 else ""
+            label = "  ·  ".join(filter(None, (source.name, timecode(clip.duration, 1), sound)))
+            title = QRectF(max(x0, 0) + 6, box.top(), min(x1, width) - max(x0, 0) - 10, 18)
+            p.drawText(title, Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle,
-                                                  int(area.width())))
+                                                  int(title.width())))
         p.restore()
         if i == self.selected:
             p.setPen(QPen(SELECTED, 2.4))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(box.adjusted(1, 1, -1, -1))
+
+    def _paint_wave(self, p, clip, x0, box, area):
+        """How loud the clip is, for the part of it that is being redrawn."""
+        floor = box.bottom()
+        p.fillRect(QRectF(box.left(), floor - WAVE, box.width(), WAVE), WAVE_BACK)
+        levels, _ = self.sounds.of(clip)
+        # Shown as loud as it will be. Levels follow the cube root of the sound
+        height = (WAVE - 2) / 255 * clip.volume ** (1 / 3)
+        per_pixel = LEVELS_PER_SECOND / self.pps
+        first = clip.start * LEVELS_PER_SECOND
+        lines = []
+        for x in range(max(int(box.left()), area.left()),
+                       min(math.ceil(box.right()), area.right() + 1)):
+            at = max(0, int(first + (x - x0) * per_pixel))
+            loudest = max(levels[at:max(at + 1, int(first + (x + 1 - x0) * per_pixel))], default=0)
+            if loudest * height >= 0.5:
+                lines.append(QLineF(x + 0.5, floor, x + 0.5, floor - loudest * height))
+        p.setPen(QPen(MUTED_COLOUR if clip.muted else WAVE_COLOUR, 1))
+        p.drawLines(lines)
+        if self.quiet_limit is not None and clip.source.audio:
+            y = floor - self.quiet_limit * height
+            p.setPen(QPen(QUIET, 1, Qt.PenStyle.DotLine))
+            p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y))
+
+    def _paint_quiet(self, p):
+        width = self.viewport().width()
+        shade = QColor(QUIET)
+        shade.setAlpha(95)
+        for part, remove in self.quiet:
+            x0, x1 = self._x(part.start), self._x(part.end)
+            if x1 < 0 or x0 > width:
+                continue
+            box = QRectF(x0, RULER + GAP, max(1.0, x1 - x0), CLIP)
+            if remove:
+                p.fillRect(box, shade)
+            elif box.width() > 3:
+                p.setPen(QPen(QUIET, 1, Qt.PenStyle.DashLine))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5))
 
     def _paint_music(self, p):
         top = RULER + GAP + CLIP + GAP

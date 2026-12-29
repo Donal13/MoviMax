@@ -1,4 +1,4 @@
-"""The export and shortcuts dialogs, and the soundtrack panel."""
+"""The export and shortcuts dialogs, and the panels for sound and quiet parts."""
 
 import os
 import sys
@@ -8,8 +8,8 @@ from PyQt6.QtCore import QSettings, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                              QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-                             QMessageBox, QProgressBar, QPushButton, QRadioButton, QSlider,
-                             QToolButton, QVBoxLayout, QWidget)
+                             QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSlider,
+                             QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from . import ffmpeg
 from .background import Job
@@ -27,13 +27,16 @@ SHORTCUTS = (
         ("I / O", "Mark the start / end of a part"), ("Shift+drag", "Mark a part with the mouse"),
         ("Delete", "Remove the marked part, or the selected clip"),
         ("K", "Keep only the marked part"), ("E", "Save the marked part as its own video"),
-        ("S", "Split at the playhead"), ("Esc", "Clear the marks"),
+        ("S", "Split at the playhead"), ("Q", "Find quiet parts"),
+        ("Ctrl+D", "Duplicate the marked part, or the selected clip"),
+        ("M", "Mute the clip"), ("Esc", "Clear the marks"),
         ("Ctrl+Z / Ctrl+Y", "Undo / redo"))),
     ("Timeline", (
         ("Drag a clip", "Change the order"), ("Drag a clip's edge", "Make it shorter or longer"),
         ("Ctrl+wheel", "Zoom"), ("Wheel", "Scroll"), ("Ctrl+0", "Show everything"))),
     ("Files", (
-        ("Ctrl+I", "Add videos"), ("Ctrl+M", "Add music"), ("Ctrl+E", "Export"),
+        ("Ctrl+I", "Add videos"), ("Ctrl+Shift+I", "Add videos at the playhead"),
+        ("Ctrl+M", "Add music"), ("Ctrl+E", "Export"),
         ("Ctrl+O / Ctrl+S", "Open / save the project"))),
 )
 
@@ -162,7 +165,149 @@ class SoundtrackPanel(QFrame):
         self.edited.emit(replace(self.state, songs=tuple(songs)))
 
 
+class ClipSoundMenu(QMenu):
+    """The volume of one clip."""
+    changed = pyqtSignal(float, bool, bool, bool)   # volume, muted, whole file, still moving
+
+    def __init__(self, parent=None):
+        super().__init__("Clip &volume", parent)
+        self._filling = False
+        self.name = QLabel()
+        self.slider = QSlider(Qt.Orientation.Horizontal, maximum=100)
+        self.slider.setMinimumWidth(220)
+        self.percent = QLabel()
+        self.percent.setMinimumWidth(self.percent.fontMetrics().horizontalAdvance("100%  "))
+        self.mute = QCheckBox("Mute")
+        self.everywhere = QPushButton("Use for every clip from this video")
+        box = QWidget()
+        grid = QGridLayout(box)
+        grid.addWidget(self.name, 0, 0, 1, 2)
+        grid.addWidget(self.slider, 1, 0)
+        grid.addWidget(self.percent, 1, 1)
+        grid.addWidget(self.mute, 2, 0, 1, 2)
+        grid.addWidget(self.everywhere, 3, 0, 1, 2)
+        content = QWidgetAction(self)
+        content.setDefaultWidget(box)
+        self.addAction(content)
+        self.slider.valueChanged.connect(self._moved)
+        self.slider.sliderReleased.connect(self._send)
+        self.mute.toggled.connect(lambda _: self._send())
+        self.everywhere.clicked.connect(self._send_to_all)
+
+    def show_clip(self, clip, others):
+        """`others`: whether more clips come from the same video."""
+        self._filling = True
+        name = self.fontMetrics().elidedText(clip.source.name, Qt.TextElideMode.ElideMiddle, 240)
+        self.name.setText(name)
+        self.slider.setValue(round(clip.volume * 100))
+        self.percent.setText(f"{self.slider.value()}%")
+        self.mute.setChecked(clip.muted)
+        self.everywhere.setVisible(others)
+        for w in (self.slider, self.mute, self.everywhere):
+            w.setEnabled(bool(clip.source.audio))
+        if not clip.source.audio:
+            self.name.setText(f"{name} has no sound")
+        self._filling = False
+
+    def _moved(self, value):
+        self.percent.setText(f"{value}%")
+        if not self._filling and self.mute.isChecked():     # moving it means wanting to hear it
+            self._filling = True
+            self.mute.setChecked(False)
+            self._filling = False
+        self._send(moving=self.slider.isSliderDown())
+
+    def _send(self, everywhere=False, moving=False):
+        if not self._filling:
+            self.changed.emit(self.slider.value() / 100, self.mute.isChecked(), everywhere, moving)
+
+    def _send_to_all(self):
+        self._send(everywhere=True)
+        self.close()
+
+
+class QuietBar(QFrame):
+    """What counts as quiet, and what to do with the parts that are."""
+    changed = pyqtSignal()
+    go = pyqtSignal(int)            # -1: previous part, 1: next part
+    keep = pyqtSignal(bool)         # the part at the playhead
+    remove = pyqtSignal()
+    closed = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        saved = QSettings()
+        self.level = QSlider(Qt.Orientation.Horizontal, minimum=-60, maximum=-15)
+        self.level.setFixedWidth(150)
+        self.level.setValue(saved.value("quiet/level", -38, int))
+        self.level.setToolTip("Further right, louder sounds count as quiet too")
+        self.shortest = QComboBox(toolTip="Shorter pauses are left alone")
+        for seconds in (0.5, 1, 2, 3, 5, 10):
+            self.shortest.addItem(f"{seconds:g} s or longer", float(seconds))
+        self.shortest.setCurrentIndex(max(0, self.shortest.findData(
+            saved.value("quiet/shortest", 1.0, float))))
+        self.found = QLabel()
+        self.found.setMinimumWidth(self.found.fontMetrics().horizontalAdvance("1000 parts, 1:00:00  "))
+        self.previous = QToolButton(autoRaise=True, icon=icon("prev"), toolTip="Previous quiet part")
+        self.next = QToolButton(autoRaise=True, icon=icon("next"), toolTip="Next quiet part")
+        self.keep_this = QCheckBox("Keep this one")
+        self.keep_this.setToolTip("Don't remove the quiet part at the playhead")
+        self.remove_all = QPushButton("Remove them")
+        self.close_bar = QToolButton(autoRaise=True, icon=icon("close"), toolTip="Close  (Esc)")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 4, 10, 4)
+        row.addWidget(QLabel("<b>Quiet parts</b>"))
+        row.addSpacing(8)
+        row.addWidget(QLabel("Silence"))
+        row.addWidget(self.level)
+        row.addWidget(QLabel("Soft sounds"))
+        row.addWidget(self.shortest)
+        row.addSpacing(8)
+        row.addWidget(self.found)
+        row.addStretch()
+        for w in (self.previous, self.next, self.keep_this, self.remove_all, self.close_bar):
+            row.addWidget(w)
+        for w in self.findChildren(QWidget):
+            w.setFocusPolicy(Qt.FocusPolicy.NoFocus)    # the keyboard stays with the video
+        self.level.valueChanged.connect(self._settings)
+        self.shortest.currentIndexChanged.connect(self._settings)
+        self.previous.clicked.connect(lambda: self.go.emit(-1))
+        self.next.clicked.connect(lambda: self.go.emit(1))
+        self.keep_this.clicked.connect(self.keep)
+        self.remove_all.clicked.connect(lambda: self.remove.emit())
+        self.close_bar.clicked.connect(lambda: self.closed.emit())
+
+    def _settings(self):
+        saved = QSettings()
+        saved.setValue("quiet/level", self.level.value())
+        saved.setValue("quiet/shortest", self.shortest.currentData())
+        self.changed.emit()
+
+    def show_found(self, parts, read, here):
+        """`parts`: (QuietPart, whether to remove it). `read`: how much of the sound
+        is known, 0 to 1. `here`: the one of them at the playhead, if any."""
+        going = [p for p, remove in parts if remove]
+        if read < 1:
+            self.found.setText(f"Listening… {read:.0%}")
+        elif not parts:
+            self.found.setText("None found")
+        else:
+            n = len(going)
+            self.found.setText(f"{n} part{'' if n == 1 else 's'}, "
+                               f"{timecode(sum(p.duration for p in going), 0)}")
+        # Not before all of it is known, or it would miss the rest
+        self.remove_all.setEnabled(bool(going) and read >= 1)
+        self.previous.setEnabled(bool(parts))
+        self.next.setEnabled(bool(parts))
+        self.show_here(here)
+
+    def show_here(self, here):
+        self.keep_this.setEnabled(here is not None)
+        self.keep_this.setChecked(here is not None and not here[1])
+
+
 class ExportDialog(QDialog):
+
     """Choose how to export, then watch it happen."""
 
     def __init__(self, parent, state, suggested, music_offset=0.0, part=False):

@@ -3,6 +3,9 @@ __pycache__/
 *.py[cod]
 .venv/
 
+# Made by packaging/build.py
+build/
+
 # Editor workspace
 *.code-workspace
 

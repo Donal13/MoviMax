@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest]
-        module: [test_project, test_ffmpeg, test_export, test_app]
+        module: [test_project, test_ffmpeg, test_sound, test_export, test_app]
     runs-on: ${{ matrix.os }}
     env:
       QT_QPA_PLATFORM: offscreen

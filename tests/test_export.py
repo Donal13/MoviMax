@@ -80,7 +80,22 @@ class Export(unittest.TestCase):
         self.assertLess(level[-1], level[-10])
         self.assertGreater(min(level[22:58]), 0.08)     # no hole where it loops
 
+    def test_volume_of_each_clip(self):
+        full = 0.5 * 0.707      # a tone of 0.5, less 3 dB for going from mono to stereo
+        loud, soft, muted = (Clip(self.movie, 1, 2), Clip(self.movie, 1, 2, volume=0.25),
+                             Clip(self.movie, 1, 2, muted=True))
+        for settings in (CPU, Settings(fast=True)):
+            whole = [Clip(self.movie, 0, 10, volume=0.25)] if settings.fast else [loud, soft, muted]
+            self.export(State(tuple(whole)), settings)
+            level = media.loudness(self.out)
+            if settings.fast:
+                self.assertAlmostEqual(level[15], full / 4, delta=0.02)
+            else:
+                for at, expected in ((5, full), (15, full / 4), (25, 0)):
+                    self.assertAlmostEqual(level[at], expected, delta=0.03)
+
     def test_soundtrack_once(self):
+
         s = State((Clip(self.movie, 0, 6),), (Song(media.tone(), 3),), clip_volume=0,
                   music_loop=False, music_volume=1.0)
         self.export(s)

@@ -1,5 +1,6 @@
 """Everything that talks to FFmpeg, except the export pipeline."""
 
+import array
 import functools
 import os
 import re
@@ -164,6 +165,41 @@ def keyframe_before(source, t):
     if not m:
         raise MediaError(f"Couldn't find a cutting point in “{source.name}”.")
     return max(0.0, min(t, float(m[1])))
+
+
+LEVELS_PER_SECOND = 50
+
+
+def level(power):
+    """Mean square of a stretch of sound as 0 to 255. The curve leaves quiet
+    sounds visible and tells them apart from silence."""
+    return min(255, round(255 * max(0.0, power) ** (1 / 6)))
+
+
+def loudness(source, track, started=lambda process: None):
+    """Read through an audio track, yielding its levels (bytes) bit by bit."""
+    # FFmpeg squares the sound and averages it down to 400 values a second. The
+    # last step is done here: its filter would smear sudden changes too far.
+    fine = 8
+    graph = (f"[0:a:{track}]aresample=async=1:first_pts=0,aformat=sample_fmts=fltp:"
+             "sample_rates=8000:channel_layouts=mono,asplit[a][b];[a][b]amultiply,"
+             f"aresample={LEVELS_PER_SECOND * fine}[o]")
+    try:
+        process = subprocess.Popen(
+            [ffmpeg_path(), "-nostdin", "-v", "error", "-i", source.path, "-filter_complex", graph,
+             "-map", "[o]", "-f", "f32le", "-"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **NO_WINDOW)
+    except OSError as e:
+        raise MediaError(f"FFmpeg couldn't start: {e}") from e
+    try:
+        started(process)
+        while data := process.stdout.read(fine * 4 * 1000):
+            power = array.array("f", data[:len(data) // 4 * 4])
+            yield bytes(level(sum(power[i:i + fine]) / fine) for i in range(0, len(power), fine))
+    finally:
+        process.kill()
+        process.stdout.close()
+        process.wait()
 
 
 # --- capabilities ------------------------------------------------------------

@@ -2,3 +2,7 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
 *.png binary
+*.ico binary
+
+# Too large for ordinary Git. `git lfs pull` fetches them.
+installers/** filter=lfs diff=lfs merge=lfs -text

@@ -1,0 +1,13 @@
+MoviMax itself is under the MIT licence. This package also contains, unmodified:
+
+Python       PSF licence        https://www.python.org
+PyQt6        GPL 3              https://www.riverbankcomputing.com/software/pyqt/
+Qt 6         LGPL 3             https://code.qt.io
+             with FFmpeg's libraries, LGPL 2.1 or later
+FFmpeg       GPL 3              https://ffmpeg.org
+imageio-ffmpeg  BSD 2-clause    https://github.com/imageio/imageio-ffmpeg
+
+Because of PyQt6 and FFmpeg, the package as a whole may be passed on under the
+terms of the GPL 3. The exact versions, and where they were downloaded, are in
+packaging/build.py of https://github.com/Donal13/MoviMax, with which you can make
+this package yourself. Their source code is at the addresses above.

@@ -1,8 +1,11 @@
 """Drives the real window without a screen."""
 
 import os
+import subprocess
+import sys
 import time
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -14,11 +17,18 @@ app = QApplication.instance() or QApplication([])
 app.setOrganizationName("MoviMaxTest")
 app.setApplicationName("MoviMaxTest")
 
-from movimax import ffmpeg
+from movimax import ffmpeg, recovery
 from movimax.dialogs import ExportDialog
 from movimax.project import Clip, Song, State
 from movimax.window import Window
 from tests import media
+
+# Nothing of a test may end up in the real settings or data folder
+QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, media.FOLDER)
+os.environ["MOVIMAX_DATA"] = os.path.join(media.FOLDER, "data")
+# A video that was still being opened stays open until Qt gets round to it
+media.let_go.append(app.processEvents)
 
 
 def wait(until, seconds=8):
@@ -166,7 +176,148 @@ class App(unittest.TestCase):
         t.zoom(8)
         self.w.timeline.grab()
 
+    def spans(self):
+        return [(round(c.start, 2), round(c.end, 2)) for c in self.w.state.clips]
+
+    def test_quiet_parts(self):
+        """The film is quiet during even seconds."""
+        self.load((0, 10))
+        w, bar = self.w, self.w.quiet_bar
+        bar.shortest.setCurrentIndex(bar.shortest.findData(0.5))
+        w.a_quiet.trigger()
+        wait(lambda: bar.remove_all.isEnabled())
+        self.assertEqual(len(w.timeline.quiet), 5)
+        self.assertIn("5 parts", bar.found.text())
+        self.assertTrue(bar.keep_this.isEnabled())      # the first starts at the playhead
+        bar.next.click()
+        self.assertAlmostEqual(w.here, 2.2, delta=0.05)
+        bar.keep_this.click()
+        self.assertEqual([remove for _, remove in w.timeline.quiet], [True, False, True, True, True])
+        bar.level.setValue(bar.level.value() + 5)       # which it remembers
+        self.assertIn("4 parts", bar.found.text())
+        w.timeline.grab()
+        w.go(5)
+        self.assertFalse(bar.keep_this.isEnabled())
+        bar.remove_all.click()
+        self.assertTrue(bar.isHidden())
+        self.assertEqual(len(w.state.clips), 4)
+        self.assertAlmostEqual(w.state.duration, 10 - 0.8 - 3 * 0.6, delta=0.15)
+        self.assertAlmostEqual(w.here, 5 - 0.8 - 0.6, delta=0.1)    # still the same picture
+        w.a_undo.trigger()
+        self.assertEqual(self.spans(), [(0, 10)])
+        w.a_quiet.trigger()
+        w.a_unmark.trigger()                            # Escape
+        self.assertTrue(bar.isHidden())
+        self.assertFalse(w.a_quiet.isChecked())
+
+    def test_volume_of_a_clip(self):
+        self.load((0, 4), (5, 9))
+        w, player = self.w, self.w.player
+        w.volume.setValue(100)
+        w.mute.setChecked(False)
+        player.set_volume(1.0)
+        w.timeline.select(1)
+        w.clip_sound.aboutToShow.emit()
+        self.assertFalse(w.clip_sound.everywhere.isHidden())
+        w.clip_sound.slider.setValue(40)
+        self.assertEqual([c.gain for c in w.state.clips], [1, 0.4])
+        self.assertAlmostEqual(player.deck.audio.volume(), 1.0)
+        w.go(6)
+        settle(0.2)
+        self.assertAlmostEqual(player.deck.audio.volume(), 0.4, places=2)
+        # Changing it while it plays must not make it jump
+        player.play()
+        settle(0.3)
+        with mock.patch.object(player.deck.media, "setPosition") as moved:
+            w.a_mute.trigger()
+            self.assertEqual(player.deck.audio.volume(), 0)
+            moved.assert_not_called()
+        self.assertTrue(player.playing)
+        player.pause()
+        self.assertTrue(w.a_mute.isChecked())
+        w.clip_sound.aboutToShow.emit()
+        w.clip_sound.slider.setValue(50)                # brings the sound back
+        self.assertEqual([c.gain for c in w.state.clips], [1, 0.5])
+        w.clip_sound.everywhere.click()
+        self.assertEqual([c.gain for c in w.state.clips], [0.5, 0.5])
+        w.volume.setValue(0)
+
+    def test_duplicate(self):
+        self.load((0, 2), (4, 6))
+        w = self.w
+        w.timeline.select(0)
+        w.a_duplicate.trigger()
+        self.assertEqual(self.spans(), [(0, 2), (0, 2), (4, 6)])
+        self.assertEqual(w.timeline.selected, 1)
+        self.assertAlmostEqual(w.here, 2)
+        w.a_undo.trigger()
+        w.timeline.set_marks(1, 3)
+        w.a_duplicate.trigger()
+        self.assertEqual(self.spans(), [(0, 2), (4, 5), (1, 2), (4, 5), (5, 6)])
+
+    def test_adding_at_the_playhead(self):
+        self.load((0, 4))
+        other = media.silent_portrait()
+        with mock.patch("movimax.window.QFileDialog.getOpenFileNames", return_value=([other], "")):
+            self.w.go(1)
+            self.w.a_add_here.trigger()
+            self.w.go(3)                                # it goes where the playhead was
+            wait(lambda: self.w.busy == 0)
+            self.assertEqual([c.source.name[0] for c in self.w.state.clips], ["m", "s", "m"])
+            self.assertAlmostEqual(self.w.here, 1)
+            self.w.a_add.trigger()
+            wait(lambda: self.w.busy == 0)
+            self.assertEqual([c.source.name[0] for c in self.w.state.clips], ["m", "s", "m", "s"])
+
+    def test_carrying_on_after_a_crash(self):
+        crash = f"""if True:
+            import os, sys
+            sys.path[:] = {sys.path!r}
+            from tests import test_app, media
+            os.environ["MOVIMAX_DATA"] = {os.environ["MOVIMAX_DATA"]!r}
+            w = test_app.Window()
+            source = test_app.ffmpeg.probe({self.movie.path!r})
+            w._start_with(test_app.State((test_app.Clip(source, 0, 10),)), "D:/my film.movimax")
+            w.edit(w.state.remove_range(2, 5))
+            test_app.wait(lambda: w.safety.exists)
+            print("ready", media.FOLDER, flush=True)
+            sys.stdin.read()
+            os._exit(1)"""
+        other = subprocess.Popen([sys.executable, "-c", crash], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(other.stdout.close)
+        ready, _, folder = other.stdout.readline().strip().partition(" ")
+        self.assertEqual(ready, "ready")
+        self.assertEqual(recovery.left_behind(), [])    # it still runs
+        other.stdin.close()                             # crashes it
+        other.wait()
+        media.shutil.rmtree(folder)                     # which it can't do itself any more
+
+        def answer(button):
+            def click(box):
+                next(b for b in box.buttons() if b.text() == button).click()
+            return mock.patch("movimax.window.QMessageBox.exec", click)
+        w = self.w
+        with answer("Ask me later"):
+            w.offer_recovery()
+        self.assertEqual(w.state.clips, ())
+        with answer("Carry on"):
+            w.offer_recovery()
+        self.assertEqual(self.spans(), [(0, 2), (5, 10)])
+        self.assertEqual(w.windowTitle(), "my film.movimax* - MoviMax")
+        self.assertTrue(w.safety.exists)
+        # Saving makes the copy unnecessary, the next edit makes a new one
+        self.assertTrue(w._save_to(os.path.join(media.FOLDER, "saved.movimax")))
+        folder = os.path.join(os.environ["MOVIMAX_DATA"], "unsaved")
+        self.assertEqual(os.listdir(folder), [])
+        w.edit(w.state.remove_clip(0))
+        wait(lambda: w.safety.exists)
+        w.saved_state = w.state
+        w.close()
+        self.assertEqual(os.listdir(folder), [])
+
     def test_export_dialog(self):
+
         self.load((0, 1), (4, 5))
         dialog = ExportDialog(self.w, self.w.state, "x")
         self.assertTrue(dialog.fast.isEnabled())

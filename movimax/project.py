@@ -5,6 +5,7 @@ which makes undo a list of earlier States. Times are in seconds. "Timeline"
 time runs across the joined clips; "source" time is inside one file.
 """
 
+import functools
 import json
 import os
 from dataclasses import asdict, dataclass, field, replace
@@ -60,14 +61,35 @@ class Clip:
     start: float
     end: float
     audio: int = 0          # which of the source's audio tracks
+    volume: float = 1.0
+    muted: bool = False
 
     @property
     def duration(self):
         return self.end - self.start
 
+    @property
+    def gain(self):
+        return 0.0 if self.muted else self.volume
+
+    @property
+    def cut(self):
+        """Everything but the volume: what has to be played."""
+        return self.source.path, self.start, self.end, self.audio
+
     def continues_into(self, other):
         return (self.source.path == other.source.path and self.audio == other.audio
                 and abs(self.end - other.start) < EPS)
+
+    def part(self, lo, hi):
+        """The part between two moments, counted from the clip's start. A list,
+        empty if next to nothing is left."""
+        lo, hi = max(0.0, lo), min(self.duration, hi)
+        if lo <= EPS and hi >= self.duration - EPS:
+            return [self]           # untouched: keep the exact values
+        if hi - lo < MIN_CLIP - EPS:
+            return []
+        return [replace(self, start=self.start + lo, end=self.end - (self.duration - hi))]
 
 
 @dataclass(frozen=True)
@@ -127,6 +149,12 @@ class State:
         index = len(self.clips) if index is None else index
         return replace(self, clips=self.clips[:index] + tuple(clips) + self.clips[index:])
 
+    def insert(self, clips, t):
+        """Add clips at timeline time t, in the middle of a clip if need be."""
+        state = self.split(t)
+        gaps = [*state.starts(), state.duration]
+        return state.add(clips, min(range(len(gaps)), key=lambda i: abs(gaps[i] - t)))
+
     def split(self, t):
         found = self.locate(t)
         if found is None:
@@ -138,26 +166,24 @@ class State:
         parts = (replace(c, end=src), replace(c, start=src))
         return replace(self, clips=self.clips[:i] + parts + self.clips[i + 1:])
 
-    def _pieces(self, a, b):
-        """(before a, between a and b, after b), each a list of clips."""
-        parts = ([], [], [])
+    def remove_ranges(self, ranges):
+        """Cut out several (start, end) parts, in order and not overlapping."""
+        clips = []
         for c, s in zip(self.clips, self.starts()):
-            e = s + c.duration
-            for part, lo, hi in ((parts[0], s, min(e, a)), (parts[1], max(s, a), min(e, b)),
-                                 (parts[2], max(s, b), e)):
-                if lo <= s + EPS and hi >= e - EPS:
-                    part.append(c)      # untouched: keep the exact values
-                elif hi - lo >= MIN_CLIP - EPS:
-                    part.append(replace(c, start=c.start + max(0.0, lo - s),
-                                        end=c.end - max(0.0, e - hi)))
-        return parts
+            at = 0.0
+            for a, b in ranges:
+                if b > s and a < s + c.duration:
+                    clips += c.part(at, a - s)
+                    at = b - s
+            clips += c.part(at, c.duration)
+        return replace(self, clips=tuple(clips))
 
     def remove_range(self, a, b):
-        before, _, after = self._pieces(a, b)
-        return replace(self, clips=tuple(before + after))
+        return self.remove_ranges([(a, b)])
 
     def keep_range(self, a, b):
-        return replace(self, clips=tuple(self._pieces(a, b)[1]))
+        return replace(self, clips=tuple(
+            p for c, s in zip(self.clips, self.starts()) for p in c.part(a - s, b - s)))
 
     def remove_clip(self, i):
         return replace(self, clips=self.clips[:i] + self.clips[i + 1:])
@@ -182,11 +208,19 @@ class State:
         return replace(self, clips=tuple(
             replace(c, audio=track) if c.source.path == path else c for c in self.clips))
 
+    def set_sound(self, i, volume, muted, whole_file=False):
+        """Volume of clip i, or of every clip cut from the same file."""
+        path = self.clips[i].source.path
+        return replace(self, clips=tuple(
+            replace(c, volume=volume, muted=muted)
+            if n == i or (whole_file and c.source.path == path) else c
+            for n, c in enumerate(self.clips)))
+
     def merged(self):
         """Clips with splits that don't change anything joined back up."""
         out = []
         for c in self.clips:
-            if out and out[-1].continues_into(c):
+            if out and out[-1].continues_into(c) and out[-1].gain == c.gain:
                 out[-1] = replace(out[-1], end=c.end)
             else:
                 out.append(c)
@@ -253,10 +287,11 @@ class ProjectError(Exception):
     pass
 
 
-def save_project(state, path):
+def save_project(state, path, **extra):
     # Real paths on both sides, so links and short names can't lead astray
     base = os.path.realpath(os.path.dirname(os.path.abspath(path)))
 
+    @functools.cache        # there can be hundreds of clips from one file
     def ref(p):
         try:
             rel = os.path.relpath(os.path.realpath(p), base)
@@ -266,11 +301,12 @@ def save_project(state, path):
 
     data = {
         "movimax": 1,
-        "clips": [{**ref(c.source.path), "start": c.start, "end": c.end, "audio": c.audio}
-                  for c in state.clips],
+        "clips": [{**ref(c.source.path), "start": c.start, "end": c.end, "audio": c.audio,
+                   "volume": c.volume, "muted": c.muted} for c in state.clips],
         "songs": [ref(s.path) for s in state.songs],
         **{k: v for k, v in asdict(replace(state, clips=(), songs=())).items()
            if k not in ("clips", "songs")},
+        **extra,
     }
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -307,7 +343,10 @@ def load_project(path, probe, find=lambda missing: None):
                 end = min(float(e["end"]), s.duration)
                 if end - float(e["start"]) >= MIN_CLIP:
                     clips.append(Clip(s, float(e["start"]), end,
-                                      min(int(e["audio"]), max(0, len(s.audio) - 1))))
+                                      min(int(e["audio"]), max(0, len(s.audio) - 1)),
+                                      # Projects from before 0.2 have no volumes
+                                      min(1.0, max(0.0, float(e.get("volume", 1.0)))),
+                                      bool(e.get("muted", False))))
         songs = [Song(found[e["path"]].path, found[e["path"]].duration)
                  for e in data["songs"] if found[e["path"]]]
         return State(tuple(clips), tuple(songs), float(data["clip_volume"]),

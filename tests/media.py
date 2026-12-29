@@ -1,14 +1,42 @@
 """Small generated videos whose every frame and moment can be identified."""
 
 import array
+import atexit
+import glob
 import os
+import shutil
+import sys
 import tempfile
+import time
 
 from movimax import ffmpeg
 
 W, H = 160, 96
-_folder = tempfile.TemporaryDirectory(prefix="movimax-test-")
-FOLDER = _folder.name
+PREFIX = "movimax-test-"
+FOLDER = tempfile.mkdtemp(prefix=PREFIX)
+
+
+let_go = []     # called while waiting for files to be free
+
+
+@atexit.register
+def _clean_up():
+    for _ in range(100):
+        for release in let_go:
+            release()
+        shutil.rmtree(FOLDER, ignore_errors=True)
+        if not os.path.exists(FOLDER):
+            return
+        time.sleep(0.05)
+    print(f"The tests left {FOLDER} behind", file=sys.stderr, flush=True)
+    os._exit(1)
+
+
+# Runs that were stopped halfway couldn't clean up
+for _old in glob.glob(os.path.join(glob.escape(tempfile.gettempdir()), PREFIX + "*")):
+    if time.time() - os.path.getmtime(_old) > 24 * 3600:
+        shutil.rmtree(_old, ignore_errors=True)
+
 
 
 def make(name, *args):

@@ -52,6 +52,7 @@ _ICONS = {
     "play": '<path d="M7.5 5v14l11-7z" fill="{c}"/>',
     "pause": '<path d="M8.5 5.5v13M15.5 5.5v13" stroke-width="3.4"/>',
     "volume": '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.7 7.7 0 0 1 0 11"/>',
+    "quiet": '<path d="M3 12h1.5l1.5-5 2.5 11 2-6h3.5" /><path d="M14 12h7" stroke-dasharray="1.6 2.6"/><path d="M14 7v10M21 7v10"/>',
     "muted": '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>',
 }
 
