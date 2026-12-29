@@ -1,8 +1,10 @@
 """Drives the real window without a screen."""
 
+import faulthandler
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -10,7 +12,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QPointF, QSettings, Qt
+from PyQt6.QtCore import QEvent, QPointF, QSettings, Qt, QThreadPool, QUrl
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
@@ -20,6 +22,7 @@ app.setApplicationName("MoviMaxTest")
 
 from movimax import ffmpeg, recovery
 from movimax.dialogs import ExportDialog
+from movimax.player import Player, Status
 from movimax.project import Clip, Song, State
 from movimax.window import Window
 from tests import media
@@ -48,8 +51,49 @@ def settle(seconds):
         time.sleep(0.002)
 
 
+def limit(test, seconds=90):
+    """If a test freezes, say where, and stop."""
+    faulthandler.dump_traceback_later(seconds, exit=True)
+    test.addCleanup(faulthandler.cancel_dump_traceback_later)
+
+
+class Closing(unittest.TestCase):
+    def test_qt_never_waits_for_python(self):
+        """If its audio thread does, closing a video can freeze the app."""
+        limit(self)
+        QThreadPool.globalInstance().waitForDone()
+        for _ in range(4):
+            player = Player()
+            for media_player in (*(deck.media for deck in player.decks), player.music):
+                media_player.audioOutput().setVolume(0)
+                media_player.setSource(QUrl.fromLocalFile(media.movie()))
+                wait(lambda: media_player.mediaStatus() == Status.LoadedMedia)
+                media_player.play()
+                settle(0.1)
+                self.assertNotIn("no Python frame", self.threads_after(media_player.stop))
+            player.shut_down()
+
+    def threads_after(self, call):
+        """Every thread that uses Python or waits for it, after a moment in
+        which none but this one could have it."""
+        interval = sys.getswitchinterval()
+        with tempfile.TemporaryFile("w+") as file:
+            sys.setswitchinterval(60)
+            try:
+                call()
+                end = time.perf_counter() + 0.1
+                while time.perf_counter() < end:
+                    pass
+                faulthandler.dump_traceback(file, all_threads=True)
+            finally:
+                sys.setswitchinterval(interval)
+            file.seek(0)
+            return file.read()
+
+
 class App(unittest.TestCase):
     def setUp(self):
+        limit(self)
         self.movie = ffmpeg.probe(media.movie())
         self.w = Window()
         self.w.show()

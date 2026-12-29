@@ -16,6 +16,22 @@ PREPARE_AHEAD = 5.0     # seconds before a cut to load the next clip
 MUSIC_DRIFT = 0.3       # seconds the music may stray before it is moved
 
 
+def audio_output(parent):
+    """An audio output that can't freeze the app when its video closes.
+
+    The first time anything disconnects from it, PyQt needs Python for a moment
+    to see whether we handle that ourselves. Left alone, that first time is on
+    Qt's audio thread, holding a lock of Qt's that we may be waiting for while
+    we hold Python. PyQt remembers the answer, so get it over with here.
+    """
+    def nothing():
+        pass
+    output = QAudioOutput(parent)
+    output.volumeChanged.connect(nothing)
+    output.volumeChanged.disconnect(nothing)
+    return output
+
+
 class Deck(QObject):
     frame = pyqtSignal()
     failed = pyqtSignal(str)
@@ -23,7 +39,7 @@ class Deck(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.view = QVideoWidget()
-        self.audio = QAudioOutput(self)
+        self.audio = audio_output(self)
         self.media = QMediaPlayer(self)
         self.media.setAudioOutput(self.audio)
         self.media.setVideoOutput(self.view)
@@ -115,7 +131,7 @@ class Player(QObject):
             deck.frame.connect(self._tick)
             deck.failed.connect(self.failed)
         self.music = QMediaPlayer(self)
-        self.music_out = QAudioOutput(self)
+        self.music_out = audio_output(self)
         self.music.setAudioOutput(self.music_out)
         self.music.mediaStatusChanged.connect(self._music_status)
         self._song = None

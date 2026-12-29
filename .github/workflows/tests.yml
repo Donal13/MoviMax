@@ -15,6 +15,7 @@ jobs:
         os: [ubuntu-24.04, windows-latest]
         module: [test_project, test_ffmpeg, test_sound, test_export, test_app]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
